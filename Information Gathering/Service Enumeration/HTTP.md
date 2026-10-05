@@ -1,4 +1,4 @@
-# HTTP/80/443 (TCP)  
+# HTTP/S/80/443 (TCP)  
 
 ## Questions to ask yourself
   *  What web technologies comprise the software stack?
@@ -25,6 +25,8 @@
   *  [`nmap`](https://nmap.org/)/[`nikto`](https://github.com/sullo/nikto)/[`nuclei`](https://github.com/projectdiscovery/nuclei)/[`httpx`](https://github.com/projectdiscovery/httpx) for various web server scanning
   *  [`katana`](https://github.com/projectdiscovery/katana) for crawling/spidering web apps  
   *  [`gobuster`](https://github.com/OJ/gobuster)/[`dirsearch`](https://github.com/maurosoria/dirsearch) for bruteforce discovery of various domains and resources
+      *  `dirsearch` release `0.4.3` from Kali repos may be preferable
+      *  `dirsearch` release `0.5.0` introduces [auto-calibration mechanisms](https://github.com/maurosoria/dirsearch/blob/master/lib/core/fuzzer.py#L51) which may produce false-negatives
   *  [`wfuzz`](https://www.edge-security.com/wfuzz.php) for web fuzzing/discovery
   *  [`seclists`](https://github.com/danielmiessler/SecLists) for various fuzzing/discovery wordlists
   *  [`davtest`](https://github.com/cldrn/davtest) and [`cadaver`](https://github.com/notroj/cadaver) for testing/interacting with WebDAV file shares
@@ -33,17 +35,18 @@
 ## Browsing through a proxy
   *  Burp browser provides a clean browsing environment for testing traffic
   *  Some sites may require JS or other resources from the internet to render properly
-      *  Configure pattern matching in `FoxyProxy` to only proxy certain URLs
+      *  Configure pattern matching when using `FoxyProxy` to only proxy certain URLs
 
 ## Generic web server scanning
-  *  Quickly scan web servers to gather protocol, web stack information, content, CVEs
-      * `httpx` for differentiating HTTP/HTTPS services from a list of hosts
+  *  Scan web servers to gather protocols, SSL/TLS certificates, web stack information, content, CVEs
+      * `httpx` for differentiating HTTP/HTTPS services and TLS grabbing
       * `nmap` has several [HTTP scripts](https://nmap.org/search/?q=http)
       * `nikto` parses web stack info from several response headers/web content
       * `nuclei` has tons of templates for web stack detection, header checks, CVE probes, and more! 
 
 ```
-./httpx -l targets.txt -sc -cl -td
+./httpx -l targets.txt -sc -cl -td -j -o targets-httpx-1.json
+./httpx -l targets.txt -sc -cl -td -tls-grab -j -o targets-httpx-tls-grab-1.json
 ```
 
 ```
@@ -91,34 +94,47 @@ nuclei -target 10.0.0.1 -t http
       *  Regex filter endpoints which destroy sessions for authenticated crawling
   *  `dirsearch`/`ffuf` for fuzzing for files, directories, API actions/endpoints, routes, etc.
       *  Monitor network conditions and adjust scan timings accordingly
+      *  Use smaller wordlists with expected file extensions for quick hits within the web root
+      *  Perform recursive directory scanning while with incrementing wordlist size
   *  Combine relevant lists and remove duplicates entries
       *  Various `seclists` [files for HTTP directory/file discovery](https://github.com/danielmiessler/SecLists/tree/master/Discovery/Web-Content)
       *  Consider scraping targets for words of interest
 
+// Unauthenticated crawling from index page
 ```
 katana -u 'http://10.0.0.1' -jc -jsl -kf all -fx -td -pc -kb-endpoints -headless -fs fqdn -ndef -j -o katana.json
 jq '.request.endpoint' katana.json
 ```
 
+// Authenticated crawling from index page
 ```
 katana -u 'http://10.0.0.1' -H 'Cookie: session=00000000000000000000000000000000' -jc -jsl -kf all -fx -td -pc -kb-endpoints -headless -fs fqdn -cos '^.*logout$' -ndef -j -o katana.json
 jq '. | select(.response.forms != null) | {endpoint: .request.endpoint, forms: .response.forms}' katana.json
 ```
 
-```
-python3 dirsearch.py -u 'http://10.0.0.1' -w /usr/share/wordlists/dirb/big.txt -e 'php,phar,inc,php.bak,php~,zip,bak' -f -t 30 -r --full-url -O json -o dirsearch.json
-jq '.results.[] | {url: .url, size: .contentLength}' dirsearch.json
-```
-
-```
-ffuf -w <(cat /usr/share/seclists/Discovery/Web-Content/api/*.txt | sort -u):ACTION -u 'http://10.0.0.1/api/ACTION'
-```
-
+// Various wordlist paths and sorting by size 
 ```
 ls -la --sort=size /usr/share/seclists/Discovery/Web-Content
 /usr/share/wordlists/dirbuster/*
 /usr/share/seclists/Discovery/Web-Content/*
 /usr/share/dirb/*
+```
+
+// Fuzzing a web root for quick hits using smaller lists
+```
+dirsearch -u 'http://10.0.0.1' -w /usr/share/wordlists/dirb/common.txt -e 'php,phar,inc,php.bak,php~' -f -t 10 --full-url --format json -o dirsearch.json
+jq --arg size content-length '.results.[] | {url: .url, size: .[$size]}' dirsearch.json
+```
+
+// Recursively fuzzing a web root for directory structures
+```
+dirsearch -u 'http://10.0.0.1' -w /usr/share/wordlists/seclists/Discovery/Web-Content/raft-small-directories-lowercase.txt -r -R 5 -t 10 --full-url -O json -o dirsearch.json
+jq --arg size content-length '.results.[] | {url: .url, size: .[$size]}' dirsearch.json
+```
+
+// Fuzzing for API actions/endpoints using a [`heredoc`](https://en.wikipedia.org/wiki/Here_document) combination of wordlists
+```
+ffuf -w <(cat /usr/share/seclists/Discovery/Web-Content/api/*.txt | sort -u):ACTION -u 'http://10.0.0.1/api/ACTION'
 ```
 
 ## VHOST busting
